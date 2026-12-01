@@ -14,8 +14,10 @@ func _run() -> void:
 	root.add_child(main)
 	await process_frame
 	await process_frame
-	var player: Node2D = main.get_node("Player")
+	var player: Node2D = main.get_node("Objects/Player")
 
+	_check(main.get_node("Objects").get_child_count() > 10, "на доске стиля нет предметов")
+	_check(main.get_node("Objects").y_sort_enabled, "не включена сортировка по высоте")
 	var start := player.global_position
 	Input.action_press("move_right")
 	for i in 30:
