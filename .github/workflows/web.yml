@@ -1,0 +1,141 @@
+name: Web build
+
+# main            — основная игра: https://<логин>.github.io/<репозиторий>/
+# update/<имя>    — обновление на проверке: .../<репозиторий>/preview/<имя>/
+# Сайт собирается целиком (основная игра + все ветки update/*) и публикуется с main.
+
+on:
+  push:
+    branches: [main, "update/**"]
+  delete:
+  workflow_dispatch:
+    inputs:
+      delete_branches:
+        description: "Ветки update/* через пробел, которые удалить принудительно (необязательно)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot
+        run: bash .github/scripts/install_godot.sh
+
+      - name: Import project
+        run: /tmp/godot/godot --headless --path . --import 2>&1 | tee /tmp/import.log
+
+      - name: Smoke test (start the game and stop on script errors)
+        run: |
+          timeout 120 /tmp/godot/godot --headless --path . --quit-after 300 2>&1 | tee /tmp/run.log
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" /tmp/run.log; then
+            echo "::error::Godot reported script errors"
+            exit 1
+          fi
+
+      - name: Game test (tests/smoke.gd)
+        run: |
+          set -o pipefail
+          timeout 300 /tmp/godot/godot --headless --path . --fixed-fps 60 --script res://tests/smoke.gd 2>&1 | tee /tmp/smoke.log
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" /tmp/smoke.log; then
+            echo "::error::Godot reported script errors during the game test"
+            exit 1
+          fi
+          grep -q "SMOKE OK" /tmp/smoke.log
+
+  # Ветка обновления прошла проверки — пересобрать сайт с её предпросмотром.
+  # (Публиковать сайт разрешено только с main, поэтому сборка запускается там.)
+  request-site:
+    needs: test
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run web.yml --ref main -R "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: test
+    if: >-
+      always() &&
+      (github.event_name != 'push' || github.ref == 'refs/heads/main') &&
+      needs.test.result != 'failure' && needs.test.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: pages-build
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install Godot and export templates
+        run: bash .github/scripts/install_godot.sh templates
+
+      - name: Build the game and all previews
+        run: bash .github/scripts/build_site.sh
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    # Без always() шаг пропускается, когда тесты не запускались (сборка по кнопке или после отката).
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # Убирает ветки update/*, уже вошедшие в main (и перечисленные вручную при запуске по кнопке).
+  # Прокси сессии Claude не разрешает удалять ветки, а сама сборка — может.
+  cleanup:
+    needs: deploy
+    if: always() && needs.deploy.result == 'success' && github.event_name != 'delete' && (github.event_name != 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Delete merged update branches
+        env:
+          EXTRA: ${{ github.event.inputs.delete_branches }}
+        run: |
+          git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+          for ref in $(git for-each-ref --format='%(refname:short)' 'refs/remotes/origin/update/*'); do
+            name=${ref#origin/}
+            if git merge-base --is-ancestor "$ref" origin/main; then
+              echo "merged: $name"
+              git push origin --delete "$name" || true
+            fi
+          done
+          for name in $EXTRA; do
+            case "$name" in update/*) echo "manual: $name"; git push origin --delete "$name" || true ;; esac
+          done

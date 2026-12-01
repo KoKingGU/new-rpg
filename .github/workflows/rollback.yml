@@ -1,0 +1,58 @@
+name: Rollback
+
+# Откат игры к одной из версий из RELEASES.md.
+# GitHub → Actions → Rollback → Run workflow → впишите версию (или оставьте пусто).
+# Откат — это новый коммит в main, поэтому его тоже можно отменить, откатившись на более новую версию.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия из RELEASES.md, например v2026.12.01-1305. Пусто — предыдущая версия"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Restore the chosen version
+        env:
+          TARGET: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Строки таблицы версий: | версия | коммит | описание |, новые сверху.
+          rows=$(grep -E '^\| v[0-9]' RELEASES.md)
+          if [ -z "$TARGET" ]; then
+            TARGET=$(echo "$rows" | sed -n 2p | awk -F'|' '{gsub(/ /,"",$2); print $2}')
+          fi
+          COMMIT=$(echo "$rows" | awk -F'|' -v v="$TARGET" '{gsub(/ /,"",$2); gsub(/ /,"",$3)} $2==v {print $3}')
+          if [ -z "$COMMIT" ] || ! git rev-parse -q --verify "$COMMIT^{commit}" > /dev/null; then
+            echo "::error::Нет версии «$TARGET». Список версий — в RELEASES.md"
+            exit 1
+          fi
+          echo "Откат к версии $TARGET"
+          # Игра берётся из выбранной версии, а сборка, правила и список версий остаются текущими.
+          git rm -rq .
+          git checkout "$COMMIT" -- .
+          git checkout HEAD -- .github CLAUDE.md RELEASES.md
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Игра уже в этой версии"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Rollback to $TARGET ($COMMIT)"
+          git push origin HEAD:main
+          # Коммит от имени Actions сам сборку не запускает — запускаем её явно.
+          gh workflow run web.yml --ref main -R "$GITHUB_REPOSITORY"
