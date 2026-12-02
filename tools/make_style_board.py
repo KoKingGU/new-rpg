@@ -66,66 +66,51 @@ def voronoi(w, h, cw, ch, seed, jitter=0.38):
 
 # ---------------------------------------------------------------- земля: плиты, мох, земля, травинки
 def ground(w=1024, h=576, seed=5):
+    """Спокойный пол как в Rubinite: ровная сетка крупных плит (≈120×92), тёмные ромбы на стыках,
+    низкий контраст, редкие трещины и мягкие пятна мха. Мелкого шума почти нет."""
     t = bayer(w, h)
     ts = 0.2 + 0.6 * t
     yy, xx = np.mgrid[0:h, 0:w]
-    d1, d2, idx, pts = voronoi(w, h, 118, int(118 * SQUASH), seed)
-    gap = d2 - d1                                    # расстояние до шва между плитами
-    rng = np.random.default_rng(seed + 1)
-    slab_tone = rng.uniform(-0.7, 0.7, len(pts))[idx]
-    n_big, n_mid, n_fine = field(w, h, 40, seed + 2), field(w, h, 9, seed + 3), field(w, h, 1.6, seed + 4)
-    # плита: светлее вверху (она смотрит вверх), по краю фаска: сверху-слева блик, снизу-справа тень
-    py, px = pts[idx][..., 1], pts[idx][..., 0]
-    dy, dx = yy - py, xx - px
-    v = 2.5 + slab_tone + n_big * 0.5 + n_mid * 0.3 + n_fine * 0.18 - dy / (118 * SQUASH) * 0.5 - dx / 118 * 0.15
-    bevel = (gap < 9) & (gap >= 3)
-    v = np.where(bevel & (dy < 0), v + 0.9, v)
-    v = np.where(bevel & (dy >= 0), v - 0.7, v)
-    step = np.clip(np.floor(v + ts), 1, 4).astype(int)
+    SW, SH = 120, 92
+    rng = np.random.default_rng(seed)
+    gx, gy = xx // SW, yy // SH
+    lx, ly = xx % SW, yy % SH                       # координаты внутри плиты
+    n_big, n_mid, n_fine = field(w, h, 50, seed + 2), field(w, h, 12, seed + 3), field(w, h, 1.5, seed + 4)
+    tone = rng.uniform(-0.45, 0.45, (h // SH + 2, w // SW + 2))[gy, gx]
+    # расстояние до края плиты: слева/сверху — блик, справа/снизу — тень
+    dl, dt, dr, db = lx, ly, SW - 1 - lx, SH - 1 - ly
+    v = 2.6 + tone + n_big * 0.35 + n_mid * 0.18 - (ly / SH) * 0.35
+    v += np.where(dt < 3, 0.6, 0) + np.where(dl < 3, 0.35, 0)
+    v -= np.where(db < 4, 0.7, 0) + np.where(dr < 4, 0.45, 0)
+    step = np.clip(np.floor(v + ts * 0.8), 1, 4).astype(int)
     a = np.zeros((h, w, 4), np.uint8)
     paint(a, np.ones((h, w), bool), STONE, step)
-    seam = gap < 3
+    # швы между плитами (2 px) и ромбы на стыках четырёх плит
+    seam = (np.minimum(dl, dr) < 1) | (np.minimum(dt, db) < 1)
     a[seam, :3] = col(NIGHT, 0)
-    # трещины в плитах
-    crack = np.zeros((h, w), bool)  # трещины отключены: давали петли
+    ox, oy = (xx + SW // 2) % SW - SW // 2, (yy + SH // 2) % SH - SH // 2
+    dia = np.abs(ox) / 26.0 + np.abs(oy) / 13.0
+    inner = dia < 1.0
+    k = np.where(oy < 0, 1, 2)
+    for kk in (1, 2):
+        m = inner & (k == kk)
+        a[m, :3] = col(NIGHT, kk)
+    a[(dia < 1.0) & (dia > 0.86), :3] = col(NIGHT, 0)
+    # трещины: редкие тонкие линии на отдельных плитах
+    crack = np.zeros((h, w), bool) & (n_big > 9) & (np.minimum(np.minimum(dl, dr), np.minimum(dt, db)) > 8)
     a[crack, :3] = col(STONE, 0)
-    # ромбики-вставки в стыках (как в каменном полу Rubinite): сплющенные квадраты в тоне «ночь»
-    corners = []
-    for (cx, cy) in pts[::7]:
-        for oy in (-int(118 * SQUASH) // 2,):
-            corners.append((cx + 59, cy + oy))
-    for cx, cy in corners:
-        for y in range(int(cy) - 8, int(cy) + 9):
-            for x in range(int(cx) - 15, int(cx) + 16):
-                if 0 <= y < h and 0 <= x < w and abs(x - cx) / 15 + abs(y - cy) / 8 < 1.0:
-                    k = 1 if (y < cy) else 2
-                    a[y, x, :3] = col(NIGHT, k)
-    # земляные пятна
-    earth_amount = np.clip((n_big - 0.5) * 2.2 + n_mid * 0.25, 0, 1)
-    on_earth = earth_amount > t
-    ev = np.clip(np.floor(2.2 + n_mid * 0.8 + n_fine * 0.3 + ts), 1, 3).astype(int)
-    paint(a, on_earth, EARTH, ev)
-    # мох: по швам и пятнами
-    moss_amount = np.clip((n_mid - 0.45) * 1.8 + np.clip(1 - gap / 14.0, 0, 1) * 0.9 * (n_big > -0.5), 0, 1)
-    moss_amount += np.clip((-n_big - 0.35) * 2.0, 0, 1) * 0.7
-    on_moss = (moss_amount > t * 0.98) & ~(gap < 2)
-    mv = np.clip(np.floor(1.9 + n_fine * 0.5 + n_mid * 0.35 + ts - dy / 60.0 * 0.3), 1, 4).astype(int)
-    paint(a, on_moss, MOSS, mv)
-    # травинки: короткие вертикальные штрихи на мху, кончики светлее
-    for _ in range(1700):
+    # земля и мох: только крупные мягкие пятна, не по всему полу
+    ea = np.clip((n_big - 0.8) * 2.0, 0, 0.8)
+    paint(a, (ea > t) & ~seam, EARTH, np.clip(np.floor(1.4 + n_mid * 0.6 + ts * 0.8), 1, 2).astype(int))
+    ma = np.clip((-n_big - 0.75) * 2.0, 0, 0.8)
+    paint(a, (ma > t) & ~seam, MOSS, np.clip(np.floor(1.2 + n_mid * 0.5 + ts * 0.8), 1, 3).astype(int))
+    for _ in range(500):  # редкие травинки у швов
         x, y = rng.integers(3, w - 3), rng.integers(8, h - 3)
-        if not on_moss[y, x]:
+        if not (ma[y, x] > 0.2):
             continue
-        hh = int(rng.integers(3, 7))
-        lean = int(rng.integers(-1, 2))
-        for k in range(hh):
-            yy2, xx2 = y - k, x + (lean if k > hh // 2 else 0)
-            if 0 <= yy2 < h and 0 <= xx2 < w:
-                a[yy2, xx2, :3] = col(MOSS, 3 if k < hh - 1 else 5)
-    # редкие красные и золотые мелочи (опавшие лепестки, цветы)
-    for _ in range(26):
-        x, y = rng.integers(3, w - 3), rng.integers(3, h - 3)
-        a[y, x, :3] = col(CRIMSON, 3) if rng.random() < 0.6 else col(GOLD, 3)
+        hh = int(rng.integers(3, 6))
+        for q in range(hh):
+            a[y - q, x, :3] = col(MOSS, 3 if q < hh - 1 else 5)
     Image.fromarray(a, "RGBA").save(os.path.join(OUT, "ground.png"))
 
 
@@ -193,7 +178,7 @@ def grass(variant):
 
 
 # ---------------------------------------------------------------- ствол дерева, уходящий вверх в темноту
-def trunk(variant, w=44, h=132):
+def trunk(variant, w=88, h=210):
     rng = np.random.default_rng(700 + variant)
     t = bayer(w, h)
     bark = field(w, h, (9, 1.1), 70 + variant) * 0.9
@@ -203,8 +188,8 @@ def trunk(variant, w=44, h=132):
     for y in range(h):
         # ствол слегка сужается кверху, у основания расходится корнями
         half = 7 + (h - 1 - y) * 0.0
-        root = max(0.0, (y - (h - 24)) / 24.0)
-        half = 8 + root * root * 11 + 0.5 * np.sin(y * 0.11 + variant)
+        root = max(0.0, (y - (h - 40)) / 40.0)
+        half = 15 + root * root * 20 + 0.5 * np.sin(y * 0.11 + variant)
         for x in range(w):
             u = (x - cx) / max(half, 1.0)
             if abs(u) > 1.0:
@@ -217,13 +202,13 @@ def trunk(variant, w=44, h=132):
             a[y, x, :3] = col(EARTH, s)
             a[y, x, 3] = 255
     # мох с одной стороны у основания
-    for y in range(h - 60, h - 6):
+    for y in range(h - 110, h - 8):
         for x in range(w):
-            if a[y, x, 3] and (x - cx) < 1 and t[y, x] + (h - 6 - y) / 70.0 < 0.55 + n2[y, x]:
+            if a[y, x, 3] and (x - cx) < 1 and t[y, x] + (h - 8 - y) / 110.0 < 0.55 + n2[y, x]:
                 a[y, x, :3] = col(MOSS, 2 + ((x + y) % 3 == 0))
     # верх растворяется в темноте: дизеринговое исчезновение
-    for y in range(0, 44):
-        k = y / 44.0
+    for y in range(0, 70):
+        k = y / 70.0
         m = t[y] > k
         a[y, m, 3] = 0
     a[h - 1, :, 3] = np.where(a[h - 1, :, 3] > 0, 255, 0)
@@ -263,7 +248,7 @@ def log(w=104, h=30):
 
 
 # ---------------------------------------------------------------- руина: стена из булыжника с видимой верхней и передней гранью
-def wall(w=136, top=24, front=46):
+def wall(w=230, top=40, front=72):
     h = top + front
     t = bayer(w, h)
     a = np.zeros((h, w, 4), np.uint8)
@@ -341,8 +326,8 @@ if __name__ == "__main__":
         rock(i)
     log()
     wall()
-    shadow("shadow_trunk.png", 46, 16)
+    shadow("shadow_trunk.png", 92, 26)
     shadow("shadow_small.png", 34, 11)
-    shadow("shadow_wall.png", 140, 18)
+    shadow("shadow_wall.png", 234, 24)
     shadow("shadow_log.png", 104, 14)
     print("готово:", sorted(os.listdir(OUT)))
