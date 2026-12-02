@@ -7,26 +7,28 @@ const Const := preload("res://game/core/constants.gd")
 const PLAYER: PackedScene = preload("res://game/actors/player/player.tscn")
 
 const GROUND: Texture2D = preload("res://assets/style_board/ground.png")
-const TREES: Array[Texture2D] = [
-	preload("res://assets/style_board/tree_0.png"),
-	preload("res://assets/style_board/tree_1.png"),
-	preload("res://assets/style_board/tree_2.png"),
+const TRUNKS: Array[Texture2D] = [
+	preload("res://assets/style_board/trunk_0.png"),
+	preload("res://assets/style_board/trunk_1.png"),
+	preload("res://assets/style_board/trunk_2.png"),
 ]
-const BUSHES: Array[Texture2D] = [
-	preload("res://assets/style_board/bush_0.png"),
-	preload("res://assets/style_board/bush_1.png"),
+const GRASS: Array[Texture2D] = [
+	preload("res://assets/style_board/grass_0.png"),
+	preload("res://assets/style_board/grass_1.png"),
 ]
 const ROCKS: Array[Texture2D] = [
 	preload("res://assets/style_board/rock_0.png"),
 	preload("res://assets/style_board/rock_1.png"),
 ]
+const LOG: Texture2D = preload("res://assets/style_board/log.png")
 const WALL: Texture2D = preload("res://assets/style_board/wall.png")
-const SHADOW_TREE: Texture2D = preload("res://assets/style_board/shadow_tree.png")
+const SHADOW_TRUNK: Texture2D = preload("res://assets/style_board/shadow_trunk.png")
 const SHADOW_SMALL: Texture2D = preload("res://assets/style_board/shadow_small.png")
 const SHADOW_WALL: Texture2D = preload("res://assets/style_board/shadow_wall.png")
+const SHADOW_LOG: Texture2D = preload("res://assets/style_board/shadow_log.png")
 
 ## Размер участка мира в пикселях арта (равен размеру ground.png).
-const WORLD := Vector2(800.0, 450.0)
+const WORLD := Vector2(1024.0, 576.0)
 
 var _shadows: Node2D
 var _objects: Node2D
@@ -52,7 +54,7 @@ func _ready() -> void:
 	var player := PLAYER.instantiate()
 	player.name = "Player"
 	_objects.add_child(player)
-	player.position = Vector2(520.0, 380.0)
+	player.position = Vector2(640.0, 480.0)
 	var camera := Camera2D.new()
 	camera.limit_left = 0
 	camera.limit_top = 0
@@ -63,26 +65,31 @@ func _ready() -> void:
 
 	# Общий приглушённый свет сцены и тёплое пятно света вокруг героя.
 	var ambient := CanvasModulate.new()
-	ambient.color = Color(0.80, 0.82, 0.94)
+	ambient.color = Color(0.66, 0.68, 0.84)
 	add_child(ambient)
 	_add_overlay()
+	_add_shafts()
 
 
 func _place_props() -> void:
-	var trees := [
-		[0, Vector2(70, 120)], [1, Vector2(150, 80)], [2, Vector2(40, 260)], [0, Vector2(110, 360)],
-		[1, Vector2(250, 410)], [2, Vector2(650, 90)], [0, Vector2(740, 160)], [1, Vector2(720, 330)],
-		[2, Vector2(600, 430)], [0, Vector2(330, 60)], [1, Vector2(450, 100)], [2, Vector2(255, 220)],
+	var trunks := [
+		[0, Vector2(60, 150)], [1, Vector2(170, 90)], [2, Vector2(40, 330)], [0, Vector2(130, 480)],
+		[1, Vector2(330, 540)], [2, Vector2(820, 110)], [0, Vector2(960, 200)], [1, Vector2(940, 420)],
+		[2, Vector2(780, 550)], [0, Vector2(420, 70)], [1, Vector2(600, 110)], [2, Vector2(300, 250)],
 	]
-	for t in trees:
-		_add_prop(TREES[t[0]], t[1], SHADOW_TREE, Vector2(3, -4), 4.0)
-	var bushes := [[0, Vector2(200, 160)], [1, Vector2(580, 220)], [0, Vector2(90, 205)], [1, Vector2(690, 410)]]
-	for b in bushes:
-		_add_prop(BUSHES[b[0]], b[1], SHADOW_SMALL, Vector2(2, -2), 6.0)
-	var rocks := [[0, Vector2(300, 300)], [1, Vector2(560, 120)], [0, Vector2(380, 200)]]
+	for t in trunks:
+		_add_prop(TRUNKS[t[0]], t[1], SHADOW_TRUNK, Vector2(4, -3), 8.0)
+	var grass := [
+		[0, Vector2(230, 190)], [1, Vector2(720, 260)], [0, Vector2(110, 270)], [1, Vector2(880, 500)],
+		[0, Vector2(500, 450)], [1, Vector2(640, 380)],
+	]
+	for g in grass:
+		_add_prop(GRASS[g[0]], g[1], SHADOW_SMALL, Vector2(2, -1), 0.0)
+	var rocks := [[0, Vector2(380, 380)], [1, Vector2(700, 150)], [0, Vector2(480, 240)], [1, Vector2(250, 410)]]
 	for r in rocks:
-		_add_prop(ROCKS[r[0]], r[1], SHADOW_SMALL, Vector2(2, -2), 8.0)
-	_add_wall(Vector2(400.0, 330.0))
+		_add_prop(ROCKS[r[0]], r[1], SHADOW_SMALL, Vector2(2, -1), 12.0)
+	_add_prop(LOG, Vector2(300, 330), SHADOW_LOG, Vector2(3, -2), 0.0)
+	_add_wall(Vector2(530.0, 420.0))
 
 
 func _add_prop(texture: Texture2D, base: Vector2, shadow: Texture2D, shadow_shift: Vector2, radius: float) -> void:
@@ -114,7 +121,7 @@ func _add_wall(base: Vector2) -> void:
 	var body := StaticBody2D.new()
 	var shape := CollisionShape2D.new()
 	var rect := RectangleShape2D.new()
-	rect.size = Vector2(WALL.get_width(), 14.0)
+	rect.size = Vector2(WALL.get_width(), 16.0)
 	shape.shape = rect
 	shape.position = Vector2(0.0, -7.0)
 	body.add_child(shape)
@@ -143,7 +150,7 @@ func _make_light() -> PointLight2D:
 	var light := PointLight2D.new()
 	light.texture = texture
 	light.texture_scale = 1.1
-	light.energy = 0.55
+	light.energy = 0.7
 	light.color = Color(1.0, 0.86, 0.66)
 	light.position = Vector2(0.0, -10.0)
 	return light
@@ -156,11 +163,11 @@ func _add_overlay() -> void:
 	add_child(layer)
 
 	var gradient := Gradient.new()
-	gradient.offsets = PackedFloat32Array([0.0, 0.62, 1.0])
+	gradient.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
 	gradient.colors = PackedColorArray([
 		Color(0.04, 0.03, 0.09, 0.0),
 		Color(0.04, 0.03, 0.09, 0.0),
-		Color(0.04, 0.03, 0.09, 0.6),
+		Color(0.03, 0.02, 0.08, 0.78),
 	])
 	var texture := GradientTexture2D.new()
 	texture.gradient = gradient
@@ -181,3 +188,24 @@ func _add_overlay() -> void:
 	version.text = str(ProjectSettings.get_setting("application/config/version", "локальная сборка"))
 	version.position = Vector2(4.0, Const.VIEW.y - 18.0)
 	layer.add_child(version)
+
+
+## Косые лучи света из тёмной кроны: полупрозрачные светлые полосы (как в Rubinite).
+func _add_shafts() -> void:
+	var shafts := Node2D.new()
+	shafts.name = "Shafts"
+	var mat := CanvasItemMaterial.new()
+	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	shafts.material = mat
+	add_child(shafts)
+	for x in [180.0, 460.0, 700.0, 900.0]:
+		var poly := Polygon2D.new()
+		poly.polygon = PackedVector2Array([
+			Vector2(x, 0), Vector2(x + 46, 0), Vector2(x + 170, 330), Vector2(x + 110, 330),
+		])
+		poly.color = Color(0.20, 0.17, 0.09, 0.0)
+		poly.vertex_colors = PackedColorArray([
+			Color(0.20, 0.17, 0.09, 0.30), Color(0.20, 0.17, 0.09, 0.30),
+			Color(0.20, 0.17, 0.09, 0.0), Color(0.20, 0.17, 0.09, 0.0),
+		])
+		shafts.add_child(poly)
